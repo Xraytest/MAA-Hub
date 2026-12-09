@@ -427,6 +427,7 @@ static int run_cli(const std::vector<std::string>& args, const mj::Value& config
                 return 1;
             }
             if (!em.remove(inst.id)) { printf("DELETE_FAILED\n"); return 1; }
+            hub.clear_emulator_bindings(inst.id);
             printf("DELETED id=%s\n", inst.id.c_str());
             return 0;
         }

@@ -191,6 +191,23 @@ public:
         DeleteObject(b);
     }
 
+    // 位图绘制：把 HBITMAP 按 src 尺寸拉伸到 dst（沿用当前裁剪区，滚动区里也能用）
+    void image(RECT dst, HBITMAP bmp, int src_w, int src_h) {
+        if (!bmp || src_w <= 0 || src_h <= 0 || dst.right <= dst.left || dst.bottom <= dst.top) return;
+        HDC mem = CreateCompatibleDC(dc_);
+        if (!mem) return;
+        HGDIOBJ old = SelectObject(mem, bmp);
+        int save = SaveDC(dc_);
+        if (save) IntersectClipRect(dc_, clip_.left, clip_.top, clip_.right, clip_.bottom);
+        SetStretchBltMode(dc_, HALFTONE);
+        SetBrushOrgEx(dc_, 0, 0, nullptr);
+        StretchBlt(dc_, dst.left, dst.top, dst.right - dst.left, dst.bottom - dst.top,
+                   mem, 0, 0, src_w, src_h, SRCCOPY);
+        if (save) RestoreDC(dc_, save);
+        SelectObject(mem, old);
+        DeleteDC(mem);
+    }
+
     void round_rect(RECT r, COLORREF fill, COLORREF line, int radius) {
         // GDI+ 抗锯齿圆角矩形（GDI RoundRect 边缘锯齿明显，与 WPF 观感差距大）
         if (r.right <= r.left || r.bottom <= r.top) return;

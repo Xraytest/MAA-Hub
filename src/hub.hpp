@@ -303,6 +303,25 @@ public:
         return true;
     }
 
+    // 删除模拟器后清掉指向它的执行器绑定，避免留下悬空 id
+    void clear_emulator_bindings(const std::string& emu_id) {
+        if (emu_id.empty()) return;
+        std::vector<std::string> touched;
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            for (auto& kv : executors_) {
+                if (kv.second.emulator_id != emu_id) continue;
+                kv.second.emulator_id.clear();
+                kv.second.config = build_worker_config(kv.second);
+                touched.push_back(kv.first);
+            }
+            if (!touched.empty()) save_executors_locked();
+        }
+        for (const auto& id : touched) {
+            if (worker_of(id)) restart_worker(id);
+        }
+    }
+
     void sync_executors_to_latest_core(const std::string& kind) {
         CoreInfo latest = cores_->default_core(kind);
         if (latest.id.empty() || latest.path.empty()) return;

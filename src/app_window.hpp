@@ -218,6 +218,10 @@ private:
     void page_cores(RECT content);
     void page_emulators(RECT content);
     void draw_new_emu_overlay();
+    void draw_emu_preview_overlay();
+    void start_emu_preview(const std::string& id);
+    void stop_emu_preview();
+    bool emu_preview_active() const { return !emu_preview_id_.empty(); }
     void page_planner(RECT content);
     void page_events(RECT content);
     void page_settings(RECT content);
@@ -476,6 +480,15 @@ private:
     std::string new_emu_ram_ = "4096";
     std::string new_emu_size_ = "1280x720";
     bool new_emu_headless_ = false;
+
+    // 模拟器画面预览：关闭只收起预览，模拟器继续在后台运行
+    std::string emu_preview_id_;
+    std::thread emu_preview_thread_;
+    std::atomic<bool> emu_preview_run_{ false };
+    std::mutex emu_frame_mtx_;
+    HBITMAP emu_frame_bmp_ = nullptr;
+    int emu_frame_w_ = 0;
+    int emu_frame_h_ = 0;
 
     static const UINT WM_APP_SNAP = WM_APP + 1;
     static const UINT WM_APP_IMPORT = WM_APP + 2;   // backend 线程完成导入 -> UI 线程合并任务列表

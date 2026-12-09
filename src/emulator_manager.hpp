@@ -8,6 +8,9 @@
 //   <state_dir>\emulators.json
 #pragma once
 #include <windows.h>
+#include <iphlpapi.h>
+#include <tlhelp32.h>
+#pragma comment(lib, "iphlpapi.lib")
 
 #include <algorithm>
 #include <atomic>
@@ -570,6 +573,11 @@ public:
             inst.image_tag = image_tag.empty() ? kDefaultImageTag : image_tag;
             inst.abi = "x86_64";
             inst.port = allocate_port_locked();
+            if (inst.port == 0) {
+                // 5554-5680 全被占用（可能被其他模拟器占着），不抢端口也不复用
+                inst.id.clear();
+                return inst;
+            }
             inst.cpu_cores = std::clamp(cpu_cores, 1, 16);
             inst.ram_mb = std::clamp(ram_mb, 1024, 32768);
             inst.disk_mb = 32768;
@@ -625,6 +633,12 @@ public:
         refresh_status();
         if (get(id, inst) && (inst.state == "running" || (inst.pid != 0 && is_pid_alive(inst.pid)))) {
             return true;
+        }
+        // 端口被别的程序占着：报错而不是硬连上去（避免误认、误改、误关别人的模拟器）
+        if (tcp_listener_pid(inst.port) != 0 && !port_owned_by_us(inst.port)) {
+            err = "端口 " + std::to_string(inst.port) + " 已被其他程序占用，无法启动";
+            set_instance_error(id, err);
+            return false;
         }
 
         util::ensure_dir(sdk_root() + "\\platforms");
@@ -830,11 +844,12 @@ public:
             return false;
         }
 
-        if (util::file_exists(adb_path())) {
-            std::string out;
+        const bool ours = (inst.pid != 0 && is_pid_alive(inst.pid)) || port_owned_by_us(inst.port);
+        if (ours && util::file_exists(adb_path())) {
+            std::string out, eout;
             std::wstring cmd = L"\"" + util::utf8_to_wide(adb_path()) + L"\" -s "
                 + util::utf8_to_wide(inst.adb_serial()) + L" emu kill";
-            util::run_capture(cmd, out, 5000);
+            util::run_capture(cmd, out, 5000, &eout);
         }
 
         if (inst.pid != 0) {
@@ -929,6 +944,8 @@ public:
                 auto it = adb_states.find(x.adb_serial());
                 std::string adb_st = (it != adb_states.end()) ? it->second : "";
                 x.adb_online = (adb_st == "device");
+                // 序列号能对上但端口监听者不是我们的模拟器时，说明是别人的实例：不认领
+                if (x.adb_online && !port_owned_by_us(x.port)) x.adb_online = false;
                 if (x.adb_online) {
                     x.state = "running";
                     // 任何启动路径（GUI/CLI/守护）只要设备上线，就补一次国内校验端点适配
@@ -994,13 +1011,56 @@ private:
         return CoreManager::copy_tree(src, dst);
     }
 
+    // ---------------------------------------------------------------- 端口归属
+    // 找出监听某端口的进程（没有则 0）。用来判断端口是不是我们自己的模拟器在占。
+    static DWORD tcp_listener_pid(int port) {
+        DWORD size = 0;
+        if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET,
+                                TCP_TABLE_OWNER_PID_LISTENER, 0) != ERROR_INSUFFICIENT_BUFFER) {
+            return 0;
+        }
+        std::vector<unsigned char> buf(size);
+        auto* tbl = reinterpret_cast<PMIB_TCPTABLE_OWNER_PID>(buf.data());
+        if (GetExtendedTcpTable(tbl, &size, FALSE, AF_INET,
+                                TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR) {
+            return 0;
+        }
+        for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
+            const auto& row = tbl->table[i];
+            const int local = (int)(((row.dwLocalPort & 0xFF) << 8) | ((row.dwLocalPort >> 8) & 0xFF));
+            if (local == port) return row.dwOwningPid;
+        }
+        return 0;
+    }
+
+    // 端口上的监听进程是不是本托管目录下的模拟器（防止把外部模拟器当成自己的）
+    bool port_owned_by_us(int port) const {
+        const DWORD pid = tcp_listener_pid(port);
+        if (pid == 0) return false;
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!h) return false;
+        wchar_t buf[1024] = {};
+        DWORD n = (DWORD)(sizeof(buf) / sizeof(buf[0]));
+        const bool ok = QueryFullProcessImageNameW(h, 0, buf, &n) != 0;
+        CloseHandle(h);
+        if (!ok) return false;
+        std::wstring img(buf, n);
+        std::wstring root = util::utf8_to_wide(root_);
+        std::wstring a = img, b = root;
+        std::transform(a.begin(), a.end(), a.begin(), ::towlower);
+        std::transform(b.begin(), b.end(), b.begin(), ::towlower);
+        return !b.empty() && a.rfind(b, 0) == 0;
+    }
+
     int allocate_port_locked() const {
         std::set<int> used;
         for (const auto& x : instances_) used.insert(x.port);
         for (int p = 5554; p <= 5680; p += 2) {
-            if (used.find(p) == used.end()) return p;
+            if (used.find(p) != used.end()) continue;
+            if (tcp_listener_pid(p) != 0) continue;   // 端口被别的进程占着（可能是别人的模拟器）
+            return p;
         }
-        return 5554;
+        return 0;   // 0 = 没有可用端口，交给调用方报错
     }
 
     void write_avd_files_locked(const EmulatorInstance& inst) const {
