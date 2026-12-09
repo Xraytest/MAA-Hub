@@ -4743,7 +4743,6 @@ void MaaHubWindow::page_schedules(RECT content) {
     };
 
     const int gap = 10;
-    const int pad = 12;
     const int head_h = 40;
     const int colhead_h = 20;
     const int row_h = 38;
@@ -4752,7 +4751,8 @@ void MaaHubWindow::page_schedules(RECT content) {
     // 右侧预留滚动条宽度，避免卡片右缘被滚动条压住
     const int view_right = (int)content.right - 10;
     const int avail = view_right - (int)content.left;
-    const bool wide = avail >= 1120 && shown.size() > 1;   // 窄窗口自动退回单列
+    // 两列的底线：一张卡至少留出 375px，按钮与时间列才不会挤成一团
+    const bool wide = avail >= 760 && shown.size() > 1;   // 再窄就退回单列
     const int cols_n = wide ? 2 : 1;
     const int card_w = (avail - gap * (cols_n - 1)) / cols_n;
 
@@ -4794,8 +4794,9 @@ void MaaHubWindow::page_schedules(RECT content) {
             if (card.bottom < view.top || card.top > view.bottom) continue;
             gui_.round_rect(card, gui_.theme.card_bg, gui_.theme.border, 4);
 
-            const int cx = card.left + pad;
-            const int cr = card.right - pad;
+            const int cpad = card_w < 430 ? 10 : 12;
+            const int cx = card.left + cpad;
+            const int cr = card.right - cpad;
             gui_.text_clipped({ cx, card.top + 8, cr - 22, card.top + 27 },
                               gui::widen((g.kind == "maa" ? "[MAA] " : "[End] ") + g.label),
                               gui_.theme.text, gui_.font_bold);
@@ -4818,12 +4819,13 @@ void MaaHubWindow::page_schedules(RECT content) {
             if (collapsed) continue;
 
             const int inner = cr - cx;
+            const bool compact = inner < 400;   // 半宽卡片先把文本列让给按钮
             const int x_time = cx + 30;
-            const int w_time = inner * 26 / 100;
+            const int w_time = inner * (compact ? 21 : 26) / 100;
             const int x_wd = x_time + w_time;
-            const int w_wd = inner * 20 / 100;
+            const int w_wd = inner * (compact ? 14 : 20) / 100;
             const int x_last = x_wd + w_wd;
-            const int w_last = inner * 24 / 100;
+            const int w_last = inner * (compact ? 22 : 24) / 100;
             const int x_act = x_last + w_last;
 
             int hy = card.top + head_h;
@@ -4887,6 +4889,8 @@ void MaaHubWindow::page_schedules(RECT content) {
 
                 int bw = ((cr - x_act) - 8) / 3;
                 if (bw < 26) bw = 26;
+                if (x_act + bw * 3 + 8 > cr) bw = (cr - x_act - 8) / 3;   // 极窄卡片里缩按钮，别顶出边框
+                if (bw < 20) bw = 20;
                 if (gui_.button(("sch-run-" + sid).c_str(), { x_act, ry + 4, x_act + bw, ry + 28 }, L"跑", 0)) {
                     post_action([this, sid] {
                         bool ok = hub_->run_schedule_now(sid);
